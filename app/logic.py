@@ -1,4 +1,4 @@
-"""Lógica compartida (sin Streamlit): cortes, carga de datos y modelo, capacidad y catálogo."""
+"""Lógica del tablero (sin Streamlit): corte, carga de datos y modelo, capacidad y catálogo."""
 import json
 from pathlib import Path
 
@@ -9,20 +9,11 @@ RAIZ = Path(__file__).parent.parent
 DATA = RAIZ / "data"
 MODELO = RAIZ / "models" / "modelo_churn.joblib"
 
-# Cortes mensuales disponibles. El primero es el que abre el tablero.
-CORTES = {
-    "2026-10-31": dict(
-        etiqueta="31 oct 2026", corto="31 oct", eval=pd.Timestamp("2026-11-03"), eval_txt="3 nov 2026",
-        plazo=pd.Timestamp("2026-11-15"), plazo_txt="15 nov", ciclo="3–15 nov",
-        meses=["jul", "ago", "sep", "oct"],
-        nota="Último corte con datos completos (31 oct). Son las mismas cifras de la presentación."),
-    "2026-09-30": dict(
-        etiqueta="30 sep 2026", corto="30 sep", eval=pd.Timestamp("2026-10-03"), eval_txt="3 oct 2026",
-        plazo=pd.Timestamp("2026-10-15"), plazo_txt="15 oct", ciclo="3–15 oct",
-        meses=["jun", "jul", "ago", "sep"],
-        nota="Corte histórico: lo que pasó en octubre con estas cuentas ya se conoce."),
-}
-CORTE_DEFAULT = "2026-10-31"
+# Corte mensual del tablero: el mismo de la presentación ejecutiva.
+CORTE = dict(etiqueta="31 oct 2026", corto="31 oct", eval=pd.Timestamp("2026-11-03"), eval_txt="3 nov 2026",
+             plazo=pd.Timestamp("2026-11-15"), plazo_txt="15 nov", ciclo="3–15 nov",
+             meses=["jul", "ago", "sep", "oct"],
+             nota="Último corte con datos completos (31 oct). Son las mismas cifras de la presentación.")
 MES_TXT = {1: "enero", 2: "febrero", 3: "marzo", 4: "abril", 5: "mayo", 6: "junio", 7: "julio", 8: "agosto",
            9: "septiembre", 10: "octubre", 11: "noviembre", 12: "diciembre"}
 
@@ -70,16 +61,29 @@ def probabilidad(df, art):
     return art["modelo"].predict_proba(x)[:, 1]
 
 
-def load(corte=CORTE_DEFAULT):
-    df = pd.read_csv(DATA / f"cuentas_corte_{corte}.csv", parse_dates=["plazo", "cutoff_date"])
+def load():
+    df = pd.read_csv(DATA / "cuentas_corte.csv", parse_dates=["plazo"])
     df["churn_probability"] = probabilidad(df, cargar_modelo())
-    ev = pd.read_csv(DATA / f"evidencia_mensual_{corte}.csv")
-    met = json.loads((DATA / f"metricas_{corte}.json").read_text(encoding="utf-8"))
+    ev = pd.read_csv(DATA / "evidencia_mensual.csv")
+    met = json.loads((DATA / "metricas.json").read_text(encoding="utf-8"))
     return df, ev, met
 
 
 def historico():
     return pd.read_csv(DATA / "historico_cuenta_mes.csv")
+
+
+def efectos(art):
+    """Coeficientes del modelo con nombres legibles, de menor a mayor."""
+    prep, lr = art["modelo"].named_steps["prep"], art["modelo"].named_steps["lr"]
+    nombres = []
+    for col in prep.get_feature_names_out():
+        tipo, var = col.split("__", 1)
+        if tipo == "num":
+            nombres.append(VARIABLES[var][0])
+        else:
+            nombres.append(var.replace("plan_", "plan ").replace("segmento_", "segmento "))
+    return pd.Series(lr.coef_[0], index=nombres).sort_values()
 
 
 def explicar(fila, art, n=3):

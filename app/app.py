@@ -23,8 +23,9 @@ DEC_CSV, EXE_CSV, ASG_CSV = LOG_DIR / "decisiones.csv", LOG_DIR / "ejecuciones.c
 DEC_COLS = ["decision_id", "account_id", "regla", "recomendada", "decidida", "estado",
             "override_humano", "motivo", "rol", "fecha"]
 EXE_COLS = ["execution_id", "decision_id", "account_id", "accion", "fecha_limite", "estado", "fecha"]
-ASG_COLS = ["asignacion_id", "account_id", "corte", "responsable_anterior", "responsable", "rol", "fecha"]
-PANTALLAS = ['Cuentas en riesgo', 'Detalle de cuenta', 'Tareas y capacidad', 'Exploración histórica']
+ASG_COLS = ["asignacion_id", "account_id", "responsable_anterior", "responsable", "rol", "fecha"]
+PANTALLAS = ["Cuentas en riesgo", "Detalle de cuenta", "Tareas y capacidad", "Exploración histórica",
+             "Evidencia y resultados", "Registro y auditoría"]
 
 st.markdown(f"""
 <style>
@@ -90,8 +91,8 @@ def grafica(fig, alto=300, arriba=10):
 
 # ---------- datos ----------
 @st.cache_data
-def cargar(corte):
-    return L.load(corte)
+def cargar():
+    return L.load()
 
 
 @st.cache_resource
@@ -120,11 +121,9 @@ def ahora():
 # ---------- estado que llega en los enlaces de la tabla ----------
 ROLES = ["Supervisor CS", "Agente CS", "Soporte", "Dirección comercial/Finanzas", "Analítica"]
 qp = st.query_params
-if "cuenta" in qp:            # ?cuenta=WS-xxxxx&corte=AAAA-MM-DD&rol=...&k=...&yo=...
+if "cuenta" in qp:            # ?cuenta=WS-xxxxx&rol=...&k=...&yo=...
     st.session_state["cuenta"] = qp["cuenta"]
     st.session_state["pagina"] = "Detalle de cuenta"
-    if qp.get("corte") in L.CORTES:
-        st.session_state["corte"] = qp["corte"]
     if qp.get("rol") in ROLES:
         st.session_state["rol"] = qp["rol"]
     if qp.get("k", "").isdigit() and L.K_MIN <= int(qp["k"]) <= L.K_MAX:
@@ -135,23 +134,20 @@ if "cuenta" in qp:            # ?cuenta=WS-xxxxx&corte=AAAA-MM-DD&rol=...&k=...&
 st.session_state.setdefault("k", L.K_DEFAULT)
 
 # ---------- encabezado superior ----------
-h = st.columns([3, 2, 1, 2])
+h = st.columns([3, 2, 1])
 busqueda = h[0].text_input("Buscar", placeholder="Buscar cuenta (WS-00286)…", label_visibility="collapsed").strip()
 rol = h[1].selectbox("Rol simulado", ROLES, key="rol", label_visibility="collapsed", format_func=lambda x: f"Rol: {x}")
 campana = h[2].popover("🔔 3")
-corte = h[3].selectbox("Fecha de corte", list(L.CORTES), key="corte", label_visibility="collapsed",
-                       format_func=lambda k: f"Corte {L.CORTES[k]['etiqueta']}"
-                       + ("" if k == L.CORTE_DEFAULT else " · histórico"))
-C = L.CORTES[corte]
+C = L.CORTE
 MESES, EVAL = C["meses"], C["eval"]
-base, ev, met = cargar(corte)
+base, ev, met = cargar()
 ART = artefacto()
 
-# asignaciones del supervisor (registro de solo agregar): la última de cada cuenta en este corte manda
+# asignaciones del supervisor (registro de solo agregar): la última de cada cuenta manda
 asg = leer(ASG_CSV, ASG_COLS)
 AGENTES = sorted(r for r in base["responsable"].unique() if r != "Sin asignar")
 base = base.copy()
-ultima = asg[asg["corte"] == corte].groupby("account_id").tail(1).set_index("account_id")["responsable"]
+ultima = asg.groupby("account_id").tail(1).set_index("account_id")["responsable"]
 base["responsable"] = base["account_id"].map(ultima).fillna(base["responsable"])
 
 with st.sidebar:
@@ -192,7 +188,7 @@ PUEDE_PROPONER = rol in ("Supervisor CS", "Agente CS")
 
 
 def enlace(acct):
-    q = {"cuenta": acct, "corte": corte, "rol": rol, "k": k}
+    q = {"cuenta": acct, "rol": rol, "k": k}
     if yo:
         q["yo"] = yo
     return "?" + urlencode(q)
@@ -275,7 +271,7 @@ if pagina == "Cuentas en riesgo":
         unsafe_allow_html=True)
     st.caption("Orden R-05 · probabilidad excluida · haz clic en una cuenta para abrir su detalle.")
     st.download_button("Exportar CSV (vista actual)", v.to_csv(index=False).encode("utf-8"),
-                       f"cola_revision_{corte}.csv", "text/csv")
+                       "cola_revision_2026-10-31.csv", "text/csv")
 
 # =====================================================================
 # 2 · DETALLE DE CUENTA
@@ -353,7 +349,7 @@ elif pagina == "Detalle de cuenta":
         if a[1].button("Asignar", disabled=nuevo_resp == r["responsable"]):
             agregar(ASG_CSV, ASG_COLS, dict(
                 asignacion_id=f"ASG-{acct}-{int((asg['account_id'] == acct).sum()) + 1:03d}", account_id=acct,
-                corte=corte, responsable_anterior=r["responsable"], responsable=nuevo_resp, rol=rol, fecha=ahora()))
+                responsable_anterior=r["responsable"], responsable=nuevo_resp, rol=rol, fecha=ahora()))
             st.rerun()
     elif PUEDE_DECIDIR:
         st.caption("Solo se asignan cuentas con regla R-01 o R-02.")
@@ -551,6 +547,114 @@ elif pagina == "Exploración histórica":
         st.caption("La caída de mensajes solo se mide cuando el mes anterior es comparable. "
                    "La mora pasa a Cobranza con R-03 y el poco uso es contexto; ninguna de las dos genera alerta sola.")
 
+# =====================================================================
+# 5 · EVIDENCIA Y RESULTADOS
+# =====================================================================
+elif pagina == "Evidencia y resultados":
+    st.title("Evidencia y resultados")
+    st.subheader("Evidencia de la señal")
+    t = met["evidencia_total"]
+    st.caption(f"SOLO LECTURA · {met['evidencia_periodo']} · baja en los 30 días siguientes · "
+               "asociación, no causalidad")
+    c = st.columns(3)
+    kpi(c[0], f"{t['True']['tasa']:.2%}", "Baja a 30 días CON caída de mensajes ≥50%",
+        f"{t['True']['bajas']:,} de {t['True']['n']:,} cuentas-mes")
+    kpi(c[1], f"{t['False']['tasa']:.2%}", "Baja a 30 días SIN caída",
+        f"{t['False']['bajas']:,} de {t['False']['n']:,} cuentas-mes")
+    o, lo, hi = met["odds_ratio"]
+    kpi(c[2], f"OR {o:.2f}", "Asociación ajustada", f"mismo plan, antigüedad y mes · IC 95% {lo:.2f} a {hi:.2f}")
+    piv = ev.pivot(index="mes", columns="caida", values="tasa_pct").rename(
+        columns={True: "Con caída", False: "Sin caída"})
+    meses_ev = [L.MES_TXT[pd.Period(m).month][:3] for m in piv.index]
+    grafica(go.Figure([go.Bar(x=meses_ev, y=piv["Con caída"], name="Con caída", marker_color=VIOLETA),
+                       go.Bar(x=meses_ev, y=piv["Sin caída"], name="Sin caída", marker_color=LAVANDA)])
+            .update_layout(barmode="group").update_yaxes(title="% de baja a 30 días"), 320)
+
+    st.subheader("Modelo de apoyo")
+    mm = ART["metricas"]
+    st.caption(f"Regresión logística entrenada con los {ART['entrenamiento']} y probada con los {ART['prueba']}: "
+               f"{mm['test_n']:,} casos y {mm['test_eventos']} bajas. Unidad: una cuenta al cierre de mes. "
+               "Horizonte: baja en los 30 días siguientes. Se eligió porque su probabilidad se puede explicar variable "
+               "por variable; ordena el riesgo, pero no decide la acción ni ordena la cola.")
+    c = st.columns(3)
+    kpi(c[0], f"{mm['roc_auc']:.3f}", "ROC-AUC", "0.5 sería azar")
+    kpi(c[1], f"{mm['pr_auc']:.3f}", "PR-AUC", f"azar: {mm['prevalencia']:.3f}")
+    kpi(c[2], f"{mm['brier']:.4f}", "Brier", f"sin modelo: {mm['brier_sin_modelo']:.4f}")
+    izq, der = st.columns(2)
+    with izq.container(border=True):
+        st.subheader("Probabilidad contra baja real")
+        cal = ART["calibracion"]
+        quintos = [f"Quinto {i}" for i in range(1, len(cal["predicha"]) + 1)]
+        grafica(go.Figure([go.Bar(x=quintos, y=[x * 100 for x in cal["predicha"]], name="Probabilidad promedio",
+                                  marker_color=VIOLETA),
+                           go.Bar(x=quintos, y=[x * 100 for x in cal["real"]], name="Baja real", marker_color=LAVANDA)])
+                .update_layout(barmode="group").update_yaxes(title="%"))
+        st.caption("Cuentas de prueba ordenadas por probabilidad y divididas en cinco grupos del mismo tamaño.")
+    with der.container(border=True):
+        st.subheader("Qué variables mueven el riesgo")
+        efe = L.efectos(ART)
+        grafica(go.Figure(go.Bar(x=efe.values, y=efe.index, orientation="h",
+                                 marker_color=[CORAL if x > 0 else VIOLETA for x in efe.values]))
+                .update_xaxes(title="← baja el riesgo · sube el riesgo →"), 420)
+        st.caption("Variables numéricas en la misma escala. La caída de mensajes casi no pesa en el modelo porque "
+                   "algunas cuentas multiplican su uso de un mes a otro; por eso la alerta usa la regla R-01.")
+
+    lb = met["linea_base"]
+    st.subheader("Línea base · sin piloto")
+    st.caption("Cuentas activas al 30 sep seguidas al 31 oct. Retención de ingreso con el MRR, no con la contabilidad.")
+    c = st.columns(3)
+    kpi(c[0], f"{lb['retencion_cuentas']:.2%}", "Retención de cuentas",
+        f"{lb['cuentas'] - lb['bajas']:,} de {lb['cuentas']:,} siguieron activas")
+    kpi(c[1], f"{lb['grr']:.2%}", "Ingreso retenido",
+        f"USD {lb['mrr_retenido']:,.0f} de {lb['mrr_inicial']:,.0f} · sin contar aumentos")
+    kpi(c[2], f"{lb['nrr']:.2%}", "Ingreso con aumentos",
+        f"USD {lb['mrr_con_aumentos']:,.0f} de {lb['mrr_inicial']:,.0f}")
+
+    st.subheader("Resultados del piloto")
+    c = st.columns(4)
+    for col, n in zip(c, ["Retención a 30 días", "Retención de ingresos", "Lift incremental",
+                          "Costo por cuenta retenida"]):
+        kpi(col, "UNKNOWN", n, "Pendiente · piloto sin resultados")
+    st.info("El efecto de las intervenciones no es medible sin grupo de comparación y piloto aleatorizado.")
+    dec = leer(DEC_CSV, DEC_COLS); exe = leer(EXE_CSV, EXE_COLS)
+    st.markdown("**Flujo operativo** (solo actividad, no resultado)")
+    f = st.columns(3)
+    kpi(f[0], len(alertas), "Alerta", "abiertas")
+    kpi(f[1], dec["account_id"].nunique() if len(dec) else 0, "Revisada", "con decisión")
+    kpi(f[2], int((exe.groupby("execution_id").tail(1)["estado"] != "NOT_STARTED").sum()) if len(exe) else 0,
+        "Contactada / en curso", "ejecuciones iniciadas")
+
+# =====================================================================
+# 6 · REGISTRO Y AUDITORÍA
+# =====================================================================
+else:
+    st.title("Registro y auditoría")
+    if rol not in ("Supervisor CS", "Analítica"):
+        st.warning("Sin acceso para este rol."); st.stop()
+    dec = leer(DEC_CSV, DEC_COLS)
+    c = st.columns(4)
+    kpi(c[0], len(dec), "Decisiones", "registradas")
+    kpi(c[1], "—", "Abstenciones R-04", "no derivable con v3")
+    kpi(c[2], int((df["estado_efectivo"] == "REVIEW_REQUIRED").sum()), "Uso previo en cero / por revisar", "REVIEW_REQUIRED")
+    kpi(c[3], int((df["estado_efectivo"] == "INSUFFICIENT_DATA").sum()), "Datos insuficientes", "INSUFFICIENT_DATA")
+    t1, t2, t3 = st.tabs(["Decisiones", "Asignaciones", "Abstenciones R-04"])
+    with t1:
+        st.dataframe(dec if len(dec) else pd.DataFrame({"": ["Sin decisiones registradas"]}),
+                     hide_index=True, width="stretch")
+        st.caption("Registro de solo agregar: las decisiones nunca se sobrescriben.")
+    with t2:
+        st.dataframe(asg if len(asg) else pd.DataFrame({"": ["Sin asignaciones registradas"]}),
+                     hide_index=True, width="stretch")
+        st.caption("Cada cambio de responsable queda como una fila nueva.")
+    with t3:
+        st.info("R-04 (sentimiento aislado sin alerta) no se puede derivar con v3: el texto de "
+                "Intercom llega solo hasta el 16-ago.")
+    st.markdown("**Banderas de suspensión de regla**")
+    b = st.columns(3)
+    b[0].checkbox("Contactos duplicados", disabled=True)
+    b[1].checkbox("Incentivos sin autorización", disabled=True)
+    b[2].checkbox("Datos críticos ausentes", disabled=True)
+    st.caption("R-01 / R-02 sin suspensión registrada.")
 
 st.markdown('<div class="foot">Datos del paquete v3 · IDs seudonimizados · asociación, no causalidad · MRR = exposición, no pérdida ni CLV · '
             'Costos y capacidad HIPOTÉTICOS</div>', unsafe_allow_html=True)
