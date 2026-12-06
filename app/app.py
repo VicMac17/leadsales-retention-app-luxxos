@@ -24,7 +24,7 @@ DEC_COLS = ["decision_id", "account_id", "regla", "recomendada", "decidida", "es
             "override_humano", "motivo", "rol", "fecha"]
 EXE_COLS = ["execution_id", "decision_id", "account_id", "accion", "fecha_limite", "estado", "fecha"]
 ASG_COLS = ["asignacion_id", "account_id", "corte", "responsable_anterior", "responsable", "rol", "fecha"]
-PANTALLAS = ['Cuentas en riesgo']
+PANTALLAS = ['Cuentas en riesgo', 'Detalle de cuenta']
 
 st.markdown(f"""
 <style>
@@ -122,7 +122,7 @@ ROLES = ["Supervisor CS", "Agente CS", "Soporte", "Dirección comercial/Finanzas
 qp = st.query_params
 if "cuenta" in qp:            # ?cuenta=WS-xxxxx&corte=AAAA-MM-DD&rol=...&k=...&yo=...
     st.session_state["cuenta"] = qp["cuenta"]
-    st.session_state["pagina"] = "Cuentas en riesgo"
+    st.session_state["pagina"] = "Detalle de cuenta"
     if qp.get("corte") in L.CORTES:
         st.session_state["corte"] = qp["corte"]
     if qp.get("rol") in ROLES:
@@ -259,7 +259,7 @@ if pagina == "Cuentas en riesgo":
         d = L.dias_restantes(r["plazo"], EVAL)
         plazo = "—" if d is None else f'{r["plazo"]:%d %b} · {d} d'
         return (f'<tr><td><span class="av">{r["account_id"][-2:]}</span>'
-                f'{r["account_id"]}'
+                f'<a href="{enlace(r["account_id"])}" target="_self">{r["account_id"]}</a>'
                 f'<br><small style="color:#A9ACB0;margin-left:36px">{r["plan"]}</small></td>'
                 f'<td>{chip(r["regla"])}</td>'
                 f'<td>{barras([r[f"msg_{m}"] for m in MESES])}<b>{L.fmt_pct(r["cambio_pct"])}</b></td>'
@@ -273,9 +273,159 @@ if pagina == "Cuentas en riesgo":
         '<th>MRR USD/mes (exposición)</th><th>Prob. 30d</th><th>Elegibilidad</th>'
         '<th>Plazo</th><th>Responsable</th></tr>' + "".join(fila(r) for _, r in v.iterrows()) + "</table>",
         unsafe_allow_html=True)
-    st.caption("Orden R-05 · probabilidad excluida · detalle de cuenta pendiente.")
+    st.caption("Orden R-05 · probabilidad excluida · haz clic en una cuenta para abrir su detalle.")
     st.download_button("Exportar CSV (vista actual)", v.to_csv(index=False).encode("utf-8"),
                        f"cola_revision_{corte}.csv", "text/csv")
+
+# =====================================================================
+# 2 · DETALLE DE CUENTA
+# =====================================================================
+elif pagina == "Detalle de cuenta":
+    st.title("Detalle de cuenta")
+    ids = df.sort_values(["r05_rank", "account_id"], na_position="last")["account_id"].tolist()
+    if not ids:
+        st.info("Sin cuentas para este rol."); st.stop()
+    actual = st.session_state.get("cuenta", ids[0])
+    if busqueda.upper() in ids:
+        actual = busqueda.upper()
+    acct = st.selectbox("Cuenta", ids, index=ids.index(actual) if actual in ids else 0)
+    st.session_state["cuenta"] = acct
+    r = df[df["account_id"] == acct].iloc[0]
+    regla = r["regla"]
+
+    st.markdown(f'<span class="av big">{acct[-2:]}</span><span style="font-size:1.5rem;font-weight:700">{acct}</span> '
+                f'<span style="color:#A9ACB0">· {r["plan"]} · {r["segmento"]}</span> &nbsp; '
+                + chip(regla if regla != "—" else "SIN REGLA") + " " + chip(r["estado_efectivo"]),
+                unsafe_allow_html=True)
+    c = st.columns(5)
+    kpi(c[0], r["plan"], "Plan", f"{r['segmento']} · {r['pais'] if pd.notna(r['pais']) else '—'}")
+    kpi(c[1], f"{r['days_tenure'] // 30} meses", "Antigüedad", r["industria"])
+    kpi(c[2], L.fmt_usd(r["mrr_usd"]), "MRR USD/mes (exposición)", "fin de mes")
+    kpi(c[3], L.fmt_pct(r["cambio_pct"]), "Cambio de mensajes", f"{MESES[-1]} vs {MESES[-2]}")
+    kpi(c[4], f"{r['churn_probability']:.1%}", "Prob. 30d", "baseline preliminar · no es éxito de intervención")
+
+    izq, der = st.columns([3, 2])
+    with izq.container(border=True):
+        st.subheader("Uso de los últimos 4 meses")
+        msgs = [r[f"msg_{m}"] for m in MESES]
+        fig = go.Figure()
+        fig.add_scatter(x=MESES, y=msgs, name="Mensajes", mode="lines+markers",
+                        line=dict(color=VIOLETA, width=3))
+        fig.add_scatter(x=MESES, y=[r[f"chats_{m}"] for m in MESES], name="Chats", mode="lines+markers",
+                        line=dict(color="#A9ACB0", width=2, dash="dot"))
+        fig.add_shape(type="line", x0=MESES[-2], x1=MESES[-2], y0=0, y1=1, yref="paper",
+                      line=dict(color="#A9ACB0", dash="dot"))
+        fig.add_annotation(x=MESES[-2], y=1, yref="paper", text="mes base", showarrow=False, yshift=10,
+                           font=dict(size=11, color="#A9ACB0"))
+        fig.add_annotation(x=MESES[-1], y=msgs[-1] if pd.notna(msgs[-1]) else 0, text=L.fmt_pct(r["cambio_pct"]),
+                           showarrow=True, arrowcolor=CORAL, font=dict(color=CORAL, size=13), ay=-30)
+        grafica(fig, arriba=30)
+        st.caption(f"Mes base de la comparación: {MESES[-2]}. Valores faltantes se muestran vacíos, no como 0.")
+    with der.container(border=True):
+        st.subheader("Por qué esta alerta")
+        st.write(f"**Regla:** {regla + ' v0.1' if regla != '—' else 'sin regla'} · **Corte:** {C['etiqueta']} · "
+                 f"**Ventana:** {MESES[0]}–{MESES[-1]}")
+        st.write("**m0–m3:** " + " · ".join(L.entero(r[f'msg_{m}']) for m in reversed(MESES)))
+        st.write(f"**Completitud:** {sum(pd.notna(x) for x in msgs)} de 4 meses con datos")
+        if regla == "R-02":
+            st.caption("R-02: umbral candidato, evidencia exploratoria de dos caídas.")
+        if pd.notna(r["motivo"]):
+            st.write(r["motivo"])
+        sube = L.explicar(r, ART)
+        st.write("**Lo que más sube su probabilidad en el modelo:** "
+                 + (", ".join(sube) if sube else "ninguna variable la sube sobre el promedio") + ".")
+        with st.popover("¿Cómo se calcula?"):
+            st.write("R-01: (mensajes mes actual − mes previo) / mes previo ≤ −50%, con base > 0 y "
+                     "dos meses completos comparables. Revisión de CS en ≤ 15 días.")
+            st.write("R-02: caídas consecutivas en cuatro meses completos. "
+                     "La señal de sentimiento por sí sola no genera alerta (R-04).")
+            st.write("Probabilidad: modelo de regresión logística guardado en models/. Compara cada variable "
+                     "de la cuenta con el promedio de las cuentas de entrenamiento.")
+
+    st.subheader("Responsable")
+    st.write(f"Responsable actual: **{r['responsable']}**")
+    if PUEDE_DECIDIR and regla in ("R-01", "R-02"):
+        carga = alertas_eq.groupby("responsable").size()
+        a = st.columns([2, 1, 2], vertical_alignment="bottom")
+        nuevo_resp = a[0].selectbox("Asignar a", AGENTES, key=f"asg{acct}",
+                                    index=AGENTES.index(r["responsable"]) if r["responsable"] in AGENTES else 0,
+                                    format_func=lambda x: f"{x} · {int(carga.get(x, 0))} alertas asignadas")
+        if a[1].button("Asignar", disabled=nuevo_resp == r["responsable"]):
+            agregar(ASG_CSV, ASG_COLS, dict(
+                asignacion_id=f"ASG-{acct}-{int((asg['account_id'] == acct).sum()) + 1:03d}", account_id=acct,
+                corte=corte, responsable_anterior=r["responsable"], responsable=nuevo_resp, rol=rol, fecha=ahora()))
+            st.rerun()
+    elif PUEDE_DECIDIR:
+        st.caption("Solo se asignan cuentas con regla R-01 o R-02.")
+
+    st.subheader("Antes de actuar")
+    k3 = st.columns(3)
+    k3[0].checkbox("Estacionalidad del negocio", key=f"a1{acct}")
+    k3[1].checkbox("Falla técnica temporal", key=f"a2{acct}")
+    k3[2].checkbox("Cambio de operación del cliente", key=f"a3{acct}")
+    revisada = st.checkbox("Revisé las explicaciones alternativas", key=f"rev{acct}")
+    st.caption("Causa: hipótesis, no confirmada · fuente: —  · incertidumbre: —")
+
+    rec = L.accion_recomendada(r)
+    nombre, quien, costo, nota = L.CATALOGO[rec]
+    ok, razon = L.puede_ejecutar(r)
+    st.subheader("Acción recomendada")
+    st.markdown(f"**{rec} · {nombre}** · {quien} · costo **${costo:,.1f} (HIPOTÉTICO)** · {nota}")
+    if not ok:
+        st.warning(f"Ejecución deshabilitada: {razon}")
+
+    dec = leer(DEC_CSV, DEC_COLS)
+    previas = dec[dec["account_id"] == acct]
+
+    def registrar(estado, accion, motivo):
+        n = len(previas) + 1
+        did = f"DEC-{acct}-{n:03d}"
+        agregar(DEC_CSV, DEC_COLS, dict(
+            decision_id=did, account_id=acct, regla=regla + " v0.1", recomendada=rec, decidida=accion,
+            estado=estado, override_humano="Sí" if accion != rec or estado in ("MODIFIED", "REJECTED") else "No",
+            motivo=motivo, rol=rol, fecha=ahora()))
+        if estado in ("APPROVED", "MODIFIED"):
+            agregar(EXE_CSV, EXE_COLS, dict(
+                execution_id=f"EXE-{acct}-{n:03d}", decision_id=did, account_id=acct, accion=accion,
+                fecha_limite=str(r["plazo"].date()) if pd.notna(r["plazo"]) else "—",
+                estado="NOT_STARTED", fecha=ahora()))
+        st.rerun()
+
+    if PUEDE_DECIDIR or PUEDE_PROPONER:
+        motivo = st.text_input("Motivo (obligatorio para modificar o rechazar)", key=f"mot{acct}")
+        nueva = st.selectbox("Acción si modificas", list(L.CATALOGO), index=list(L.CATALOGO).index(rec),
+                             format_func=lambda x: f"{x} · {L.CATALOGO[x][0]}", key=f"nueva{acct}")
+        b = st.columns(3)
+        if PUEDE_DECIDIR:
+            if b[0].button("Autorizar", type="primary", disabled=not ok):
+                if not revisada:
+                    st.error("Marca la revisión de explicaciones alternativas antes de autorizar.")
+                else:
+                    registrar("APPROVED", rec, motivo or "Revisión preventiva autorizada")
+            if b[1].button("Modificar", disabled=not ok):
+                if not motivo.strip():
+                    st.error("El motivo es obligatorio.")
+                elif nueva == "A02":
+                    st.error("A02 requiere Dirección comercial y Finanzas.")
+                else:
+                    registrar("MODIFIED", nueva, motivo)
+            if b[2].button("Rechazar", disabled=regla == "—"):
+                if not motivo.strip():
+                    st.error("El motivo es obligatorio.")
+                else:
+                    registrar("REJECTED", "A06", motivo)
+        elif b[0].button("Proponer", type="primary", disabled=not ok):
+            registrar("PENDING", rec, motivo or "Revisión humana pendiente")
+    else:
+        st.info("Este rol es de solo lectura.")
+
+    st.subheader("Historial de decisiones (solo se agrega)")
+    st.dataframe(previas.drop(columns=["account_id"]) if len(previas) else
+                 pd.DataFrame({"": ["Sin decisiones registradas"]}),
+                 hide_index=True, width="stretch")
+    with st.expander("Contexto de soporte (exploratorio)"):
+        st.write("No hay texto de soporte posterior al 16-ago en el paquete v3. "
+                 "No es disparador; sin respaldo estadístico (el sentimiento no se usa para alertar).")
 
 
 st.markdown('<div class="foot">Datos del paquete v3 · IDs seudonimizados · asociación, no causalidad · MRR = exposición, no pérdida ni CLV · '
