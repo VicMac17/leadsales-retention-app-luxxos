@@ -1,0 +1,30 @@
+{
+ "evidencia_total": {
+  "False": {
+   "bajas": 534,
+   "n": 11724,
+   "tasa": 0.045547594677584444
+  },
+  "True": {
+   "bajas": 237,
+   "n": 1245,
+   "tasa": 0.19036144578313252
+  }
+ },
+ "evidencia_periodo": "cortes de abril a septiembre de 2026; cuentas activas comparables mes contra mes",
+ "odds_ratio": [
+  4.825863733839163,
+  4.06926285320504,
+  5.723139943943698
+ ],
+ "linea_base": {
+  "cuentas": 2201,
+  "bajas": 142,
+  "retencion_cuentas": 0.935483870967742,
+  "mrr_inicial": 358478.53,
+  "mrr_retenido": 328686.70999999996,
+  "mrr_con_aumentos": 337120.19,
+  "grr": 0.9168937118772494,
+  "nrr": 0.9404194722623973
+ }
+}
