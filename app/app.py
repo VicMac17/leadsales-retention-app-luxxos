@@ -24,7 +24,7 @@ DEC_COLS = ["decision_id", "account_id", "regla", "recomendada", "decidida", "es
             "override_humano", "motivo", "rol", "fecha"]
 EXE_COLS = ["execution_id", "decision_id", "account_id", "accion", "fecha_limite", "estado", "fecha"]
 ASG_COLS = ["asignacion_id", "account_id", "corte", "responsable_anterior", "responsable", "rol", "fecha"]
-PANTALLAS = ['Cuentas en riesgo', 'Detalle de cuenta']
+PANTALLAS = ['Cuentas en riesgo', 'Detalle de cuenta', 'Tareas y capacidad', 'Exploración histórica']
 
 st.markdown(f"""
 <style>
@@ -426,6 +426,130 @@ elif pagina == "Detalle de cuenta":
     with st.expander("Contexto de soporte (exploratorio)"):
         st.write("No hay texto de soporte posterior al 16-ago en el paquete v3. "
                  "No es disparador; sin respaldo estadístico (el sentimiento no se usa para alertar).")
+
+# =====================================================================
+# 3 · TAREAS Y CAPACIDAD
+# =====================================================================
+elif pagina == "Tareas y capacidad":
+    st.title("Tareas y capacidad")
+    st.subheader("Ejecuciones del piloto")
+    exe = leer(EXE_CSV, EXE_COLS)
+    dec = leer(DEC_CSV, DEC_COLS)
+    if rol == "Agente CS":
+        exe = exe[exe["account_id"].isin(df["account_id"])]
+    if exe.empty:
+        st.info("Aún no hay ejecuciones. Se crean al autorizar o modificar una decisión.")
+    else:
+        # último estado por ejecución: el registro se escribe en orden, la última fila es la vigente
+        ult = exe.groupby("execution_id").tail(1)
+        ult = ult.merge(dec[["decision_id", "decidida"]], on="decision_id", how="left")
+        ult["costo_real_usd"] = "—"; ult["resultado_30d"] = "UNKNOWN · pendiente"
+        filtro = st.multiselect("Estado", ["NOT_STARTED", "STARTED", "COMPLETED", "FAILED", "CANCELLED"],
+                                placeholder="Todos")
+        st.dataframe(ult[ult["estado"].isin(filtro)] if filtro else ult, hide_index=True,
+                     width="stretch")
+        if PUEDE_PROPONER:
+            c = st.columns([2, 2, 1], vertical_alignment="bottom")
+            e = c[0].selectbox("Ejecución", ult["execution_id"])
+            nuevo = c[1].selectbox("Nuevo estado", ["STARTED", "COMPLETED", "FAILED", "CANCELLED"])
+            if c[2].button("Registrar"):
+                base_row = ult[ult["execution_id"] == e].iloc[0]
+                agregar(EXE_CSV, EXE_COLS, dict(
+                    execution_id=e, decision_id=base_row["decision_id"], account_id=base_row["account_id"],
+                    accion=base_row["accion"], fecha_limite=base_row["fecha_limite"], estado=nuevo, fecha=ahora()))
+                st.rerun()
+
+    st.subheader("Capacidad del equipo · HIPOTÉTICO")
+    st.caption(f"Se ajusta con «Atenciones por semana» en la barra lateral. No es capacidad real: la presentación usó 3, 6 y 13 "
+               f"como escenarios conservador, base y optimista. Cada atención toma {L.HORAS_POR_ATENCION} h y cuesta "
+               f"USD {L.COSTO_ATENCION}; el escenario base usa 16 h del equipo menos 4 de reserva. "
+               f"Ciclo de revisión de 2 semanas ({C['ciclo']}). Las cuentas con contacto de KAM en curso no consumen cupo.")
+    bloq_eq = int((equipo["estado_efectivo"] == "CAPACITY_BLOCKED").sum())
+    usados = min(int((equipo["estado_efectivo"] == "ELIGIBLE").sum()), L.cupo_ciclo(k))
+    c = st.columns(4)
+    kpi(c[0], k, "Atenciones por semana", f"ciclo de 2 semanas: {L.cupo_ciclo(k)}")
+    kpi(c[1], k * L.HORAS_POR_ATENCION, "Horas de atención / semana", "HIPOTÉTICO")
+    kpi(c[2], L.fmt_usd(k * L.SEMANAS_PILOTO * L.COSTO_ATENCION), f"Costo del piloto · {L.SEMANAS_PILOTO} semanas",
+        f"{k * L.SEMANAS_PILOTO} atenciones · {k * L.SEMANAS_PILOTO * L.HORAS_POR_ATENCION} h · HIPOTÉTICO")
+    kpi(c[3], bloq_eq, "Cola bloqueada", "CAPACITY_BLOCKED · todo el equipo")
+    st.progress(usados / L.cupo_ciclo(k), text=f"Uso del cupo del ciclo: {usados} de {L.cupo_ciclo(k)}")
+
+    st.markdown("**Alertas por responsable** (todo el equipo)")
+    por_resp = alertas_eq.groupby("responsable").size().sort_values(ascending=False)
+    grafica(go.Figure(go.Bar(x=por_resp.index.astype(str), y=por_resp.values, marker_color=VIOLETA)), 280)
+    st.caption("El supervisor reparte las cuentas desde el detalle de cada cuenta.")
+
+    st.markdown("**Cola CAPACITY_BLOCKED** (reevaluar semanal)")
+    blk = df[df["estado_efectivo"] == "CAPACITY_BLOCKED"].sort_values("r05_rank")
+    urg = blk[(blk["regla"] == "R-01")]
+    if len(urg):
+        st.warning(f"{len(urg)} cuentas R-01 bloqueadas con plazo al {C['plazo_txt']}: escalar a supervisor.")
+    st.dataframe(blk[["account_id", "regla", "r05_rank", "mrr_usd", "plazo", "responsable"]].head(50),
+                 hide_index=True, width="stretch",
+                 column_config={"mrr_usd": st.column_config.NumberColumn("MRR USD/mes (exposición)", format="$%.0f"),
+                                "plazo": st.column_config.DateColumn(format="DD MMM")})
+    st.caption(f"Se muestran {min(50, len(blk))} de {len(blk):,}.")
+
+# =====================================================================
+# 4 · EXPLORACIÓN HISTÓRICA
+# =====================================================================
+elif pagina == "Exploración histórica":
+    st.title("Exploración histórica")
+    hist = historico()
+    ini, fin = pd.Period(hist["mes"].min()), pd.Period(hist["mes"].max())
+    st.caption(f"Cuentas activas al cierre de cada mes, de {L.MES_TXT[ini.month]} a {L.MES_TXT[fin.month]} de {fin.year}, "
+               "y si se dieron de baja en los 30 días siguientes. Asociación, no causalidad.")
+    f = st.columns(2)
+    sel_plan = f[0].multiselect("Plan", sorted(hist["plan"].unique()), placeholder="Todos", key="h_plan")
+    sel_seg = f[1].multiselect("Segmento", sorted(hist["segmento"].unique()), placeholder="Todos", key="h_seg")
+    if sel_plan:
+        hist = hist[hist["plan"].isin(sel_plan)]
+    if sel_seg:
+        hist = hist[hist["segmento"].isin(sel_seg)]
+    if hist.empty:
+        st.info("No hay cuentas con estos filtros."); st.stop()
+    c = st.columns(3)
+    kpi(c[0], f"{len(hist):,}", "Cuentas-mes", "una cuenta en un mes")
+    kpi(c[1], f"{int(hist['baja_30d'].sum()):,}", "Bajas a 30 días")
+    kpi(c[2], f"{hist['baja_30d'].mean():.1%}", "Tasa de baja a 30 días")
+
+    izq, der = st.columns(2)
+    with izq.container(border=True):
+        st.subheader("Por mes de cierre")
+        pm = hist.groupby("mes")["baja_30d"].agg(["mean", "sum", "count"])
+        etiquetas = [L.MES_TXT[pd.Period(m).month][:3] for m in pm.index]
+        grafica(go.Figure(go.Bar(x=etiquetas, y=pm["mean"] * 100, marker_color=VIOLETA,
+                                 text=[f"{x:.1%}" for x in pm["mean"]], textposition="outside",
+                                 customdata=pm[["sum", "count"]],
+                                 hovertemplate="%{y:.1f}% · %{customdata[0]} de %{customdata[1]}<extra></extra>"))
+                .update_yaxes(title="% de baja a 30 días"))
+    with der.container(border=True):
+        st.subheader("Por antigüedad")
+        grupos = pd.cut(hist["antiguedad_meses"], [-1, 3, 6, 12, 1000],
+                        labels=["0 a 3 meses", "4 a 6 meses", "7 a 12 meses", "más de 12 meses"])
+        pa = hist.groupby(grupos, observed=True)["baja_30d"].agg(["mean", "sum", "count"])
+        grafica(go.Figure(go.Bar(x=pa.index.astype(str), y=pa["mean"] * 100, marker_color=VIOLETA,
+                                 text=[f"{x:.1%}" for x in pa["mean"]], textposition="outside",
+                                 customdata=pa[["sum", "count"]],
+                                 hovertemplate="%{y:.1f}% · %{customdata[0]} de %{customdata[1]}<extra></extra>"))
+                .update_yaxes(title="% de baja a 30 días"))
+
+    with st.container(border=True):
+        st.subheader("Con y sin cada señal")
+        senales = {"Caída de mensajes ≥50%": hist.dropna(subset=["caida"]).assign(s=lambda x: x["caida"] == 1),
+                   "En mora al cierre": hist.assign(s=hist["mora"]),
+                   "Menos de 15 días activos": hist.assign(s=hist["poco_uso"])}
+        con = [d.loc[d["s"], "baja_30d"].mean() * 100 for d in senales.values()]
+        sin = [d.loc[~d["s"], "baja_30d"].mean() * 100 for d in senales.values()]
+        pct = lambda x: f"{x:.1f}%" if pd.notna(x) else "sin casos"
+        grafica(go.Figure([
+            go.Bar(x=list(senales), y=con, name="Con la señal", marker_color=CORAL,
+                   text=[pct(x) for x in con], textposition="outside"),
+            go.Bar(x=list(senales), y=sin, name="Sin la señal", marker_color=LAVANDA,
+                   text=[pct(x) for x in sin], textposition="outside")])
+                .update_layout(barmode="group").update_yaxes(title="% de baja a 30 días"), 320)
+        st.caption("La caída de mensajes solo se mide cuando el mes anterior es comparable. "
+                   "La mora pasa a Cobranza con R-03 y el poco uso es contexto; ninguna de las dos genera alerta sola.")
 
 
 st.markdown('<div class="foot">Datos del paquete v3 · IDs seudonimizados · asociación, no causalidad · MRR = exposición, no pérdida ni CLV · '

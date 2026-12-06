@@ -78,6 +78,10 @@ def load(corte=CORTE_DEFAULT):
     return df, ev, met
 
 
+def historico():
+    return pd.read_csv(DATA / "historico_cuenta_mes.csv")
+
+
 def explicar(fila, art, n=3):
     """Variables numéricas que más suben la probabilidad de una cuenta frente al promedio."""
     num = art["variables_numericas"]
